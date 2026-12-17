@@ -27,7 +27,7 @@ What you get depends on what the tool lets Driftless hang on to:
 | Any other agent that reads `AGENTS.md` | 2 | `install generic <project folder>` | no |
 
 "No" means written from the tool's own documentation and run in the tests on input in the documented shape, never in
-the tool itself. If you use one of them, see [Help wanted](../README.md#help-wanted). The details, tool by tool, follow.
+the tool itself. If you use one of them, see [Help wanted](../README.md#other-tools-and-help-wanted). The details, tool by tool, follow.
 
 **Claude Code** — as a plugin:
 
@@ -43,7 +43,28 @@ claude plugin marketplace add Tigierre/driftless --scope local
 claude plugin install driftless@driftless --scope local
 ```
 
-**Codex, Cursor, OpenCode** — clone the repository (Node.js 20+), then once per tool (`<clone>` is the folder you cloned it
+## Then trust your projects folder, once
+
+Claude Code asks "Do you trust the files in this folder?" the first time it opens a folder. A new project
+is a new folder, so its first fresh session would stop on that question. That is the one click Driftless
+cannot take for you, and it should not: trust is a security decision. No setting or flag skips it.
+
+Outside a git repository, trust covers subfolders. So keep your projects under one folder and trust that
+folder once, right after installing (and set it as the plugin's **Projects folder**, `projects_root`, so new projects
+are created there):
+
+```
+cd <the folder that holds your projects>
+claude          # accept "trust this folder", then exit
+```
+
+From then on, every project Driftless creates there opens without asking. `init` tells you when a new
+project is not covered yet. A project that is its own git repository is trusted at its repository root,
+so it asks once, the first time.
+
+## The other tools
+
+**Codex, Cursor, OpenCode** — clone the repository (`git clone https://github.com/Tigierre/driftless.git`; Node.js 20+), then once per tool (`<clone>` is the folder you cloned it
 into; keep it, the hooks run from there):
 
 ```
@@ -84,7 +105,7 @@ node <clone>/scripts/driftless.mjs install opencode   # plugin in ~/.config/open
   `.driftless/config.json` if you use `cap_percent`.
 - **Codex and Cursor** are built from their documentation and covered by the smoke tests, but have never been
   run live: the author works on Claude Code only. Cursor's estimate has never been calibrated on a real transcript.
-  See [Help wanted](../README.md#help-wanted).
+  See [Help wanted](../README.md#other-tools-and-help-wanted).
 - **OpenCode** runs Driftless in-process (no Node needed for the hooks) and opens the fresh session in the
   same window. It was tried live once, before the economic rule, and not since. A password you set on its server
   (`OPENCODE_SERVER_PASSWORD`) travels with the request that brings the fresh session to the front. The handoff
@@ -354,3 +375,29 @@ releases the project).
 - In a tool where Driftless has hooks (the tables above), the hooks win: `begin` and `step` see that a session with
   hooks drives the project and step aside (in Devin and Kiro, `step` is the way the handoff is asked for, and works as
   told).
+
+## Requirements and limits
+
+- Node.js 20+ on PATH — every hook is one script, `scripts/driftless.mjs` (OpenCode, Kilo Code and Amp run it in-process).
+- The fresh session opens where the session that handed off was running. From the VS Code extension (or a
+  fork that runs it): the resume runs headless, then a link opens it in a new tab of the panel, in the same
+  editor window (found from the session's process and the editor's own logs), with the answer already there,
+  and goes on with the next step by itself (the panel cannot send a prompt, so Driftless' session-start hook
+  gives that one session its first message, once); if the headless resume fails, the tab opens with the
+  resume prompt ready to send. From the desktop app: the
+  app. From a terminal: a new terminal window — Windows Terminal or a console on Windows, Terminal on macOS,
+  the system terminal emulator on Linux. Anywhere else (the SDK, a CI job), no window: you resume by hand; a one-shot
+  `claude -p` is asked for no handoff at all.
+  `"surface"` in `.driftless/config.json` (`vscode`, `desktop`, `terminal`, `none`) overrides the choice.
+- To use the plugin in a second folder too, enable it in that folder's `.claude/settings.local.json`
+  (`"enabledPlugins": { "driftless@driftless": true }`, plus the same `extraKnownMarketplaces` entry) rather
+  than installing it again: a second `--scope local` install loads it once per session but lists it twice.
+- Agents ask once whether to trust a folder they have never opened. See [Then trust your projects folder, once](#then-trust-your-projects-folder-once).
+- Context is read from the session's own files (Claude Code, Codex, Gemini CLI), reported by the tool (OpenCode, Kilo Code, Amp, Qwen
+  Code) or estimated from the transcript's size (Cursor, Copilot CLI); the files' formats are not documented. Devin
+  and Kiro give nothing to measure.
+- The diet is for Claude Code only. The sessions Driftless opens carry it for that session only; for the ones you open by
+  hand, the first of them in a project writes it to the project's `.claude/settings.local.json` by itself and tells you
+  (Driftless on is the yes; `diet undo` takes it back for good). Your CLAUDE.md, memories, rules, agents and skills are never
+  part of it unless you name them.
+  Not the desktop app. With `diet apply`, claude.ai connectors go all together.

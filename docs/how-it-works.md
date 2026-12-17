@@ -2,6 +2,36 @@
 
 [← Back to the README](../README.md)
 
+## The cycle, step by step
+
+1. **Start.** In a folder that isn't a project, Driftless asks: new project, resume one, or just work here.
+   A new project gets its folder, the three documents and a North Star interview. A folder that already keeps
+   documents like them (a vision, a spec, handoff notes) keeps them: Driftless creates only what is missing, and asks
+   you, for each one found, to keep it as it is or have it rewritten from scratch.
+2. **Work.** Every session starts with the goal, the resume point and the design index already in
+   context — and reads only the design sections it needs.
+3. **Time to hand off.** Driftless keeps the account of what carrying the context has cost ([the rule](#when-it-hands-off)). When
+   it pays to start fresh, or at a cap you set, the agent is asked to run the `handoff` subagent: durable
+   decisions go to `DESIGN.md`, the logbook is compressed, the resume point is rewritten with a course check
+   against the North Star. In Claude Code this also happens in the middle of a long turn.
+4. **Fresh session.** Driftless opens a fresh session in the project, where you were working — a new tab of
+   the Claude Code panel in the same VS Code window, the desktop app, a new terminal window if you work in a
+   terminal, a new session in the same window in OpenCode and Kilo Code, a new thread in Amp — whose first prompt is "resume
+   this project from the resume point". Never a terminal you do not use: where it cannot open a session by itself,
+   it says so and you open a new chat. The old session stops. If Claude Code says it still has background tasks
+   or scheduled tasks, Driftless names them when it asks for the handoff and again when the session ends: they
+   are the old session's, and will wake it.
+5. **One driver.** A baton (`.driftless/baton.json`) keeps two live sessions from steering the same project. In
+   Claude Code the project goes to the session you write in, not to the one that opened first: when the editor
+   reopens and brings its tabs back, none of them takes the project until you send a message there. A session
+   kept out by another takes the project by itself at your next message, once that other session has ended.
+   A turn you did not write is not a message of yours: a background task that reports, a message from another
+   session or a scheduled task that fires takes no project, so a chat that handed the project on does not take
+   it back by being woken.
+   The baton names the process of the session that holds it. In OpenCode, Kilo Code and Amp the plugin says that
+   process at the end of every turn, so a session that took the project with `attach` (a command the model runs
+   from a shell, which is gone at once) still holds it.
+
 ## When it hands off
 
 **By default, when it pays.** Every request re-reads the context from the cache: a little money each time.
@@ -11,7 +41,7 @@ carry the context reaches the cost of a fresh start. It is the classic rent-or-b
 worse than twice the best possible choice, and leaves alone a short session that is about to end.
 
 The cost of a fresh start is built from its parts, each at the price of the model that pays it: the handoff agent's
-own run (its tokens measured on 38 handoffs, a later and larger sample than the 17 whose cost the README's replay uses: about 39,000 tokens written to the 5-minute cache, 137,000 read, 7,200 of output),
+own run (its tokens measured on 38 handoffs, a later and larger sample than the 17 whose cost the [replay of what it saves](savings.md#what-it-saves-and-against-what) uses: about 39,000 tokens written to the 5-minute cache, 137,000 read, 7,200 of output),
 the session's three requests around it (the launch, the line while the agent works, the closing one: each reads the
 whole context again), the new session's start and what it reads again. On Opus 5.5 with the agent on Sonnet 5.5 that
 is about $0.80 for a session that restarts at 80,000 tokens. What your own rules ask at every handoff on top of
@@ -170,3 +200,27 @@ Driftless replaces it. In Claude Code the `PreCompact` hook blocks automatic and
 above 200k after an hour away; a `/compact` you type still works, and right at the context limit compaction goes through,
 because a failed request would be worse. In the other tools the handoff comes first at 80% of the window: Driftless does not
 change their settings.
+
+## Stop it
+
+**Stopping for the day is not switching off.** Tell the agent you are done for now ("handoff, I'm done for today"): it runs the
+same handoff, the project is released, no new window opens, and Driftless is still on next time. A handoff you ask for by hand
+ends there unless you ask to go on in a fresh session. If Driftless asks for a handoff at a bad moment, say "not now": the
+request comes back once the context has grown by another 50,000 tokens (`later`), and the next session starts clean.
+
+Driftless runs no service: it lives in the agent's hooks. What it starts on its own ends by itself: the weekly replay
+([Does it save you anything?](savings.md)), the count of a session's saving after it ends, and, in VS Code, the
+headless start of the fresh session that the panel then opens. To stop it without uninstalling, tell the agent; it knows the command:
+
+| Say | What happens |
+|---|---|
+| "stop Driftless" | this project: no context, no cap, no handoff, no fresh session |
+| "stop Driftless everywhere" | every project, the new / resume question included |
+| "turn Driftless back on" (here, or everywhere) | back on |
+| "no Driftless status line here" | this project: no status line, from the next session (Claude Code) |
+
+It takes effect from the next answer, drops a handoff already asked for and frees the baton. From a clone, in the project's
+folder, the same is `node <clone>/scripts/driftless.mjs off`, `off --global`, `on [--global]`, `statusline off|on`; outside
+Claude Code a session that starts with Driftless off no longer knows the command, so switch it back on that way.
+`uninstall <tool>` removes Driftless from any other tool of the [table](install.md); in Claude Code, `/plugin` disables or
+uninstalls it.

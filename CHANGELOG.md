@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **README rewritten**, a third of the length: what you get first, then `audit` on your own history, then the install. The
+  details moved, none dropped: the cycle step by step and how to stop Driftless in `docs/how-it-works.md`, trust,
+  requirements and limits in `docs/install.md`, every comparison of the saving in `docs/savings.md`.
+- **Plugin description** in plain words.
+
 ## 0.2.0 — 2026-11-22
 
 - **Documents already there:** `init` in a folder that already holds a goal or vision, a design doc or spec, a logbook
