@@ -3294,8 +3294,8 @@ function growing(file, { prompt = 'build it', requests = 200, start = 50_000, cl
   fs.writeFileSync(file, lines.join('\n') + '\n');
   return file;
 }
-function agentRun(session, name, type, context) {
-  const dir = path.join(session.replace(/\.jsonl$/, ''), 'subagents');
+function agentRun(session, name, type, context, workflow = null) {
+  const dir = path.join(session.replace(/\.jsonl$/, ''), 'subagents', ...(workflow ? ['workflows', workflow] : []));
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${name}.jsonl`), JSON.stringify({ type: 'assistant', isSidechain: true, requestId: name, message: { model: 'claude-opus-5-5', usage: { input_tokens: 2, cache_read_input_tokens: context, output_tokens: 1000 } } }) + '\n');
   fs.writeFileSync(path.join(dir, `${name}.meta.json`), JSON.stringify({ agentType: type }));
@@ -3318,6 +3318,28 @@ test('audit says where the money goes, and the shares add up to what was spent',
   assert.match(text, /Where the money goes/);
   assert.match(text, /Bash alone/);
   assert.doesNotMatch(text, /WARNING/);
+});
+
+test('the agents a workflow launched count too: their transcripts lie one folder deeper, next to a journal', async () => {
+  const { newTally, addSession, subagentFiles } = await import('../scripts/audit.mjs');
+  const s = sandbox();
+  const session = growing(path.join(transcriptsOf(s), 's0.jsonl'), { command: 'cat a.txt' });
+  agentRun(session, 'agent-a', 'general-purpose', 50_000);
+  const before = JSON.parse(s.run(['audit', '--all', '--json']).stdout);
+  const tallied = addSession(newTally(), session).agents;
+  agentRun(session, 'agent-w1', 'workflow-subagent', 400_000, 'wf_1');
+  agentRun(session, 'agent-w2', 'workflow-subagent', 60_000, 'wf_2');
+  const journal = path.join(session.replace(/\.jsonl$/, ''), 'subagents', 'workflows', 'wf_1', 'journal.jsonl');
+  fs.writeFileSync(journal, JSON.stringify({ type: 'launched' }) + '\n');
+  const after = JSON.parse(s.run(['audit', '--all', '--json']).stdout);
+  assert.equal(before.spend.subagent_runs, 1);
+  assert.equal(after.spend.subagent_runs, 3, 'the journal is not a run');
+  assert.ok(after.spend.subagents > before.spend.subagents);
+  assert.equal(after.spend.main, before.spend.main);
+  assert.equal(after.subagents.past_300k_runs, 1);
+  assert.equal(after.subagents.by_type[0].type, 'workflow-subagent');
+  assert.ok(addSession(newTally(), session).agents > tallied, 'the running count sees them too');
+  assert.equal(subagentFiles(session.replace(/\.jsonl$/, '')).length, 4);
 });
 
 test('audit warns when the shares no longer add up: the transcript format may have changed', () => {
@@ -3758,6 +3780,24 @@ test('a grown transcript with no token usage is said once per Claude Code versio
   assert.ok(probes['no-usage@2.1.400'] && probes['no-usage@2.1.401'], Object.keys(probes).join(', '));
   const t = s.transcript('ok', [30_000, 40_000], 'claude-opus-5-5');
   assert.equal(s.run(['stop'], { cwd: root, session_id: 's1', transcript_path: t }).stdout, '', 'with usage: nothing to say');
+});
+
+test('an agent of a workflow is never stopped: its reply goes to a script, and nobody would launch its successor', () => {
+  const s = sandbox();
+  const root = s.project('subs-workflow');
+  const main = path.join(s.home, 'main-wf.jsonl');
+  fs.writeFileSync(main, '');
+  const dir = path.join(s.home, 'main-wf', 'subagents', 'workflows', 'wf_1');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent-w1.jsonl'), growingTo(300_000).map((c, i) => JSON.stringify({ type: 'assistant', isSidechain: true, requestId: `w1-${i}`,
+    message: { model: 'claude-opus-5-5', usage: { input_tokens: 2, cache_read_input_tokens: c, output_tokens: 500 } } })).join('\n') + '\n');
+  const input = (agent_type) => ({ cwd: root, session_id: 's1', transcript_path: main, agent_id: 'w1', agent_type });
+  // By its type, and by where its transcript lies when the script gave it a type of its own.
+  for (const type of ['workflow-subagent', 'Explore']) {
+    for (let i = 0; i < 4; i += 1) assert.equal(s.run(['post-tool-batch'], { ...input(type), tool_calls: [{ tool_name: 'Read' }] }).stdout, '', `${type}, step ${i}`);
+  }
+  assert.equal(s.run(['subagent-start'], input('workflow-subagent')).stdout, '', 'no note about a budget it does not have');
+  assert.notEqual(s.run(['subagent-start'], input('general-purpose')).stdout, '');
 });
 
 test('subagents with no subagents folder at all are said once, at the third step: their budget is blind', () => {

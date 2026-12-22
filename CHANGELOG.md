@@ -6,6 +6,9 @@
   details moved, none dropped: the cycle step by step and how to stop Driftless in `docs/how-it-works.md`, trust,
   requirements and limits in `docs/install.md`, every comparison of the saving in `docs/savings.md`.
 - **Plugin description** in plain words.
+- **Agents launched by a workflow are counted.** Claude Code keeps their transcripts one folder deeper, and `audit` and the
+  running count did not look there: a history with workflows showed a larger saving than the real one. The budget inside
+  subagents still leaves them alone, now on purpose: a workflow's script takes an agent's reply as finished work.
 
 ## 0.2.0 — 2026-11-22
 

@@ -83,12 +83,19 @@ const realCost = (q, p) => {
 };
 const sessionCost = (s) => s.requests.reduce((a, q) => { const p = priceFor(q.model); return a + (p ? realCost(q, p) : 0); }, 0);
 
-// The subagents of one session: their transcripts live in a folder named after it.
+// The transcripts of one session's subagents: in a folder named after it, and one level deeper for each workflow run
+// (subagents/workflows/<run>/), next to a journal that holds no requests. Unseen until 2026-12-22: $215 in one session.
+export function subagentFiles(sessionDir) {
+  const walk = (dir) => list(dir).flatMap((e) => {
+    const at = path.join(dir, e.name);
+    return e.isDirectory() ? walk(at) : e.name.endsWith('.jsonl') ? [at] : [];
+  });
+  return walk(path.join(sessionDir, 'subagents'));
+}
+
 function subagentRuns(sessionDir) {
   const runs = [];
-  for (const f of list(path.join(sessionDir, 'subagents'))) {
-    if (!f.name.endsWith('.jsonl')) continue;
-    const file = path.join(sessionDir, 'subagents', f.name);
+  for (const file of subagentFiles(sessionDir)) {
     const s = readSession(file, new Set(), true);
     if (!s.requests.length) continue;
     let type = '?';

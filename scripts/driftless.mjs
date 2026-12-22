@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULTS, priceFor, ratesAt, restartTokens, handoffPrice, orderQuantity, updateLedger, decide, tokensFromChars, subagentResetCost } from './economy.mjs';
-import { audit, newTally, addSession, savingsOf } from './audit.mjs';
+import { audit, newTally, addSession, savingsOf, subagentFiles } from './audit.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
 // ---------- adapters: one row per agent harness ----------
@@ -1747,8 +1747,7 @@ function updateSavings(root, prev, me) {
 const countSession = (root, transcript, opts) => updateJson(dl(root, 'savings.json'), null, (t) => addSession(t || newTally(), transcript, opts));
 function withSubagentsSize(transcript) {
   const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
-  const dir = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents');
-  return size(transcript) + listDir(dir).filter((e) => e.name.endsWith('.jsonl')).reduce((n, e) => n + size(path.join(dir, e.name)), 0);
+  return subagentFiles(transcript.replace(/\.jsonl$/, '')).reduce((n, f) => n + size(f), size(transcript));
 }
 
 const dollars = (x) => `$${x.toFixed(2)}`;
@@ -2220,10 +2219,11 @@ function userPromptSubmit(input) {
 // Their tools pass through this hook with the agent's id, so a subagent can be told, like the main thread, when its
 // context is past the guard (or, with "subagent_budget": "rule", when carrying it costs more than a fresh agent). It
 // finishes the step in progress and reports what is left; the main thread launches the successor. The handoff agent is
-// never stopped.
+// never stopped, and neither is an agent of a workflow: its reply goes to a script that takes it as the finished work, so
+// what is left would be lost without anyone knowing. The audit and the running count do include it.
 const BUDGET_MARK = 'Driftless budget reached';
 const budgetedRoot = (input) => {
-  if (/handoff/i.test(input.agent_type || '')) return null;
+  if (/handoff|^workflow-subagent$/i.test(input.agent_type || '')) return null;
   const root = projectOf(input);
   return root && !isOff(root) && config(root).subagent_budget !== false ? root : null;
 };
@@ -2245,7 +2245,8 @@ function subagentBudget(input) {
   const dir = path.join(input.transcript_path.replace(/\.jsonl$/, ''), 'subagents');
   const file = path.join(dir, `agent-${input.agent_id}.jsonl`);
   if (!fs.existsSync(file)) {
-    // Its transcript may not be written yet at its first steps; at the third with no subagents folder at all, the place
+    // An agent a workflow gave a type of its own keeps its transcript under workflows/: left alone, see above. Otherwise its
+    // transcript may not be written yet at its first steps; at the third with no subagents folder at all, the place
     // Driftless reads subagents from has moved, and their budget is blind.
     if (fs.existsSync(dir)) return;
     let steps = 0;
