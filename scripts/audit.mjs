@@ -31,14 +31,47 @@ function bashReads(cmd) {
   return false;
 }
 
+// A transcript's lines, read in pieces and never whole: past 512 MB it does not fit in one string (seen live: 852 MB), and
+// that error stopped audit and left every project without its diet. From byte `from`, until `deadline`; says how far it got.
+const CHUNK = 1 << 24;
+const LINE_MAX = 1 << 28; // a single line past this is no turn of a chat: skipped, not kept in memory
+export function eachLine(file, onLine, { from = 0, size = fs.statSync(file).size, deadline = Infinity } = {}) {
+  let at = from, pos = from, rest = [], held = 0;
+  const hold = (b) => { held += b.length; if (held < LINE_MAX) rest.push(Buffer.from(b)); else rest = []; };
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(Math.max(1, Math.min(CHUNK, size - from)));
+    while (pos < size) {
+      if (Date.now() > deadline) return { at, done: false };
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos);
+      if (!n) break;
+      pos += n;
+      const end = buf.lastIndexOf(10, n - 1);
+      if (end < 0) { hold(buf.subarray(0, n)); continue; }
+      let start = 0;
+      if (held) {
+        const nl = buf.indexOf(10);
+        if (held + nl < LINE_MAX) onLine(Buffer.concat([...rest, buf.subarray(0, nl)]).toString('utf8'));
+        start = nl + 1; rest = []; held = 0;
+      }
+      for (const line of buf.toString('utf8', start, end + 1).split('\n')) if (line) onLine(line);
+      at = pos - n + end + 1;
+      if (end + 1 < n) hold(buf.subarray(end + 1, n));
+    }
+    // The last line may still have no newline: judged now, and read again by a scan that goes on from `at`.
+    if (rest.length) onLine(Buffer.concat(rest).toString('utf8'));
+    return { at, done: true };
+  } finally { fs.closeSync(fd); }
+}
+
 function readSession(file, seen, subagent = false) {
   const requests = [];
   const byId = new Map();
   const results = new Map();
   let pending = false, promptChars = 0, firstPrompt = '';
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    if (!line.includes('"usage"') && !line.includes('"type":"user"')) continue;
-    let d; try { d = JSON.parse(line); } catch { continue; }
+  eachLine(file, (line) => {
+    if (!line.includes('"usage"') && !line.includes('"type":"user"')) return;
+    let d; try { d = JSON.parse(line); } catch { return; }
     if (d.type === 'user') {
       const content = d.message?.content;
       if (Array.isArray(content)) for (const b of content) if (b?.type === 'tool_result') results.set(b.tool_use_id, resultChars(b.content));
@@ -47,13 +80,13 @@ function readSession(file, seen, subagent = false) {
         if (p) { pending = true; firstPrompt ||= p; if (!d.isCompactSummary) promptChars += p.length; }
       }
     }
-    if (d.type !== 'assistant' || (d.isSidechain && !subagent)) continue;
+    if (d.type !== 'assistant' || (d.isSidechain && !subagent)) return;
     const u = d.message?.usage;
-    if (!u) continue;
+    if (!u) return;
     const id = d.requestId || d.uuid;
     let q = id && byId.get(id);
     if (!q) {
-      if (id && seen.has(id)) continue;
+      if (id && seen.has(id)) return;
       if (id) seen.add(id);
       q = { ts: d.timestamp ? Date.parse(d.timestamp) : null, model: d.message?.model, i: 0, w: 0, w5: 0, w1: 0, r: 0, o: 0, th: 0, text: 0, tools: [], prompt: promptChars, start: pending };
       pending = false; promptChars = 0;
@@ -72,7 +105,7 @@ function readSession(file, seen, subagent = false) {
       if (b?.type === 'text') q.text += (b.text || '').length;
       else if (b?.type === 'tool_use') q.tools.push({ id: b.id, name: b.name, chars: JSON.stringify(b.input ?? {}).length, read: bashReads(b.input?.command) });
     }
-  }
+  });
   return { file, requests: requests.filter((q) => q.i + q.w + q.r > 0), firstPrompt, results };
 }
 

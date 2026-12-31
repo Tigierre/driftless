@@ -936,6 +936,12 @@ test('the fresh session keeps the permission mode of the session that opened it,
   assert.equal(mode({ CLAUDE_PLUGIN_OPTION_CARRY_BYPASS: 'false' }), 'acceptEdits');
   s.run(['open', root], undefined, { CLAUDE_CODE_SESSION_ID: 'unknown' });
   assert.ok(!s.read(root, '.driftless', 'dry-open.json').args.includes('--permission-mode'));
+  // Only the end is read: a chat past 512 MB does not fit in one string, and its mode was lost without a word.
+  const big = path.join(dir, 'sid-7.jsonl');
+  fs.truncateSync(big, 0x1fffffe8 + 4096);
+  fs.appendFileSync(big, '\n' + JSON.stringify({ type: 'user', permissionMode: 'default' }) + '\n' + JSON.stringify({ type: 'user', permissionMode: 'acceptEdits' }) + '\n');
+  assert.equal(mode(), 'acceptEdits');
+  fs.rmSync(big);
 });
 
 // A folder can come with a .driftless/ written somewhere else: a clone, a pull, an archive. Before the seal, seen in five
@@ -1334,6 +1340,36 @@ test('diet proposes what is installed but never used in this project', () => {
   assert.equal(r.propose.kept_own.agents, 2);
   assert.equal(r.propose.connectors_off, true);
   assert.ok(r.tools_used.includes('Read'));
+});
+
+test('a transcript past 512 MB, which no string can hold, does not stop the diet or audit; one that grew is read from where the scan stopped', () => {
+  const s = sandbox();
+  const root = setup(s);
+  const dir = path.join(s.home, 'claude-config', 'projects', 'big-project');
+  fs.mkdirSync(dir, { recursive: true });
+  const big = path.join(dir, 'big.jsonl');
+  const turn = (skill) => JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 7 }, content: [{ type: 'tool_use', name: 'Skill', input: { skill } }] } }) + '\n';
+  fs.writeFileSync(big, turn('first-skill'));
+  fs.truncateSync(big, 0x1fffffe8 + 4096); // one endless line of nothing, then a turn again
+  fs.appendFileSync(big, '\n' + turn('toolkit:idle-plugin-skill'));
+  const scan = () => {
+    const r = s.run(['diet'], undefined, {}, root);
+    assert.equal(r.status, 0, r.stderr);
+    const cache = s.read(path.join(s.home, '.driftless', 'usage-cache.json'));
+    return { report: JSON.parse(r.stdout), seen: cache[Object.keys(cache).find((k) => k.endsWith('big.jsonl'))] };
+  };
+  const one = scan();
+  assert.equal(one.report.thin_history, false, 'the scan went to the end');
+  assert.deepEqual(one.seen.skills, ['first-skill', 'toolkit:idle-plugin-skill'], 'read before and after the endless line');
+  assert.deepEqual(one.report.propose.skills_off, [], 'the skill used in the big transcript is not idle');
+  assert.equal(one.seen.at, one.seen.size);
+  fs.appendFileSync(big, turn('later-skill'));
+  const two = scan();
+  assert.deepEqual(two.seen.skills, ['first-skill', 'toolkit:idle-plugin-skill', 'later-skill']);
+  assert.equal(two.seen.first, 7);
+  const all = s.run(['audit', '--all', '--json'], undefined, {}, root);
+  assert.equal(all.status, 0, all.stderr);
+  fs.rmSync(big);
 });
 
 test('characters become tokens at the rate measured on Claude, not at 4 characters per token', async () => {
@@ -3460,7 +3496,201 @@ test('what is cut from the injected documents says so', () => {
   const log = path.join(root, 'LOGBOOK.md');
   fs.writeFileSync(log, `## Resume point\n${'x'.repeat(4000)}\n`);
   const ctx = s.run(['session-start'], { cwd: root, session_id: 'a', pid: DEAD_PID }, {}, root).json.hookSpecificOutput.additionalContext;
-  assert.match(ctx, /\[\.\.\. cut here: the rest is in LOGBOOK\.md\]/);
+  assert.match(ctx, /\[\.\.\. cut here: the rest is in LOGBOOK\.md, from line 2\]/);
+});
+
+test('a cut resume point says the line of the file its rest starts at', () => {
+  const s = sandbox();
+  const root = s.project('longlines');
+  const row = 'y'.repeat(99); // 100 with its newline
+  fs.writeFileSync(path.join(root, 'LOGBOOK.md'), `# Logbook\n\n## Resume point\n${`${row}\n`.repeat(40)}\n## Recent tasks\n`);
+  const ctx = s.run(['session-start'], { cwd: root, session_id: 'a', pid: DEAD_PID }, {}, root).json.hookSpecificOutput.additionalContext;
+  // the heading takes 16 characters: 29 rows fit whole, the 30th is cut, and it is line 33 of the file
+  assert.match(ctx, /cut here: the rest is in LOGBOOK\.md, from line 33\]/);
+});
+
+test('the handoff request gives the size of the documents and says which are over', () => {
+  const s = sandbox();
+  const root = s.project('heavy', { token_cap: 100_000 });
+  s.run(['session-start'], { cwd: root, session_id: 's1' });
+  fs.writeFileSync(path.join(root, 'DESIGN.md'), `## Index\n- §1 One\n\n## §1 One\n${'x'.repeat(50_000)}\n`);
+  const small = '## Resume point\n- **Next step:** go on.\n';
+  fs.writeFileSync(path.join(root, 'LOGBOOK.md'), small);
+  const file = s.transcript('s1', [30_000, 120_000]);
+  const reason = s.run(['stop'], { cwd: root, session_id: 's1', transcript_path: file }).json.reason;
+  assert.match(reason, /DESIGN\.md 50,0\d\d of 40,000 \(over\)/);
+  assert.match(reason, /its Index \d+ of 1,200,/);
+  assert.match(reason, /the Resume point \d+ of 3,000$/m);
+});
+
+// A project whose session wrote a handoff that asks for sections to be moved, and what the stop made of it.
+const LONG = Array.from({ length: 40 }, (_, i) => `- point ${i}: «quoted», \`code\`, a [link](x/y.md)  `).join('\n');
+function moveCase(name, design, move, extra = {}, before = () => {}) {
+  const s = sandbox();
+  const root = s.project(name, { token_cap: 100_000 });
+  s.run(['session-start'], { cwd: root, session_id: 's1' });
+  if (design !== null) fs.writeFileSync(path.join(root, 'DESIGN.md'), design);
+  before(root, s);
+  handoffWritten(root, { move, ...extra });
+  const r = s.run(['stop'], { cwd: root, session_id: 's1', transcript_path: s.transcript('t', [30_000, 60_000]) });
+  const text = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return null; } };
+  return { s, root, r, text, said: r.json.systemMessage || r.json.stopReason, moved: s.read(root, '.driftless', 'handoff.json').moved };
+}
+
+test('a section the handoff names moves to its page as it was, and leaves its conclusions', () => {
+  const section = `## §2 Closed\n\n${LONG}\n\n### Detail\n\n\`\`\`sh\n## not a heading\necho 1\n\`\`\`\n\nlast line`;
+  const [head, tail] = ['# Design\n\n## Index\n- §1 One\n\n## §1 One\nshort\n\n', '\n\n\n## §3 Open\nstays\n'];
+  const c = moveCase('mv', head + section + tail, [{ section: '## §2 Closed', to: 'docs/closed.md', stays: 'It is closed: A, not B.' }], { reopen: true });
+  assert.equal(c.text('docs/closed.md'), `${section}\n`);
+  assert.equal(c.text('DESIGN.md'), `${head}## §2 Closed\nIt is closed: A, not B.\n\n→ \`docs/closed.md\`${tail}`);
+  assert.match(c.said, /Moved out of DESIGN\.md as it was: "§2 Closed", [\d,]+ characters, to docs\/closed\.md\./);
+  assert.ok(opened(c.root));
+});
+
+test('a moved section keeps the document\'s line ends, and is added to a page that is there', () => {
+  const crlf = (x) => x.replace(/\n/g, '\r\n');
+  const section = crlf(`### Part\n${LONG}`);
+  const c = moveCase('mvcrlf', crlf('## §1 One\n') + section + crlf('\n## §2 Two\nx\n'),
+    [{ section: 'Part', to: 'docs/one.md', stays: 'two\nlines' }], {}, (root) => {
+      fs.mkdirSync(path.join(root, 'docs')); fs.writeFileSync(path.join(root, 'docs', 'one.md'), 'was here\r\n');
+    });
+  assert.equal(c.text('docs/one.md'), `was here\r\n\r\n${section}\r\n`);
+  assert.equal(c.text('DESIGN.md'), crlf('## §1 One\n### Part\ntwo\nlines\n\n→ `docs/one.md`\n## §2 Two\nx\n'));
+});
+
+test('a section already in its page (a move cut halfway) is not added twice', () => {
+  const section = `## §1 One\n${LONG}`;
+  const c = moveCase('mvhalf', `${section}\n`, [{ section: '§1 One', to: 'docs/one.md', stays: 'done' }], {}, (root) => {
+    fs.mkdirSync(path.join(root, 'docs')); fs.writeFileSync(path.join(root, 'docs', 'one.md'), `${section}\n`);
+  });
+  assert.equal(c.text('docs/one.md'), `${section}\n`);
+  assert.equal(c.text('DESIGN.md'), '## §1 One\ndone\n\n→ `docs/one.md`\n');
+});
+
+test('a section that cannot be moved stays whole, says why, and the next handoff is told', () => {
+  const design = `# Design\n\n## Index\n- a\n\n## Twice\n${LONG}\n\n## Twice\n${LONG}\n\n## One\n${LONG}\n`;
+  const no = (name, moves, whys, text = design) => {
+    const c = moveCase(name, text, moves); // two a handoff, the most that are looked at
+    assert.equal(c.text('DESIGN.md'), text, name);
+    whys.forEach((why, i) => assert.match(c.moved[i].error, why, JSON.stringify(moves[i])));
+    assert.match(c.said, /Not moved out of DESIGN\.md: /, name);
+    return c;
+  };
+  const one = { section: 'One', to: 'docs/one.md', stays: 'x' };
+  no('mv-title', [{ ...one, section: 'Twice' }, { ...one, section: 'Design' }], [/2 sections/, /no section/]);
+  no('mv-index', [{ ...one, section: 'Index' }, 'One'], [/Index stays/, /the page must be/]);
+  no('mv-stays', [{ ...one, stays: ' ' }, { ...one, stays: LONG + LONG }], [/"stays"/, /as long as the section/]);
+  no('mv-heading', [{ ...one, stays: 'a\n## b' }, { ...one, stays: '```\nopen' }], [/a heading in it/, /never closes/]);
+  no('mv-comment', [one], [/a comment never closes/], `${design}\n<!-- open\n`);
+  no('mv-fence', [one], [/a code block never closes/], `${design}\n\`\`\`\nopen\n`);
+  const pages = ['one.md', 'docs/one.txt', '../out/one.md', 'docs/../../out.md', 'docs/../DESIGN.md', '.claude/rules/one.md', 'docs/.x/one.md',
+    'docs/CLAUDE.md', 'docs/agents.md', 'docs/README.md', 'docs/QWEN.md', 'docs/rules/one.md', 'commands/one.md', 'docs./one.md', 'docs /one.md', 'docs/nul.md', 'com1/one.md', 'LOGBOOK.md', path.join(os.tmpdir(), 'docs', 'one.md'), '', null, 7].map((to) => ({ ...one, to }));
+  if (pages.length % 2) pages.push(pages[0]);
+  while (pages.length) no(`mv-to${pages.length}`, pages.splice(0, 2), [/the page must be/, /the page must be/]);
+  const c = no('mv-next', [{ ...one, section: 'Three' }], [/no section/]);
+  c.s.run(['session-start'], { cwd: c.root, session_id: 's2' });
+  const reason = c.s.run(['stop'], { cwd: c.root, session_id: 's2', transcript_path: c.s.transcript('n', [30_000, 120_000]) }).json.reason;
+  assert.match(reason, /not moved at the last handoff: "Three" \(no section of DESIGN\.md has that title\)/);
+});
+
+test('a document that is not UTF-8 is not touched, and neither is any by a handoff that names no session', () => {
+  const raw = Buffer.concat([Buffer.from('## One\n'), Buffer.from([0xe8, 0x0a]), Buffer.from(`${LONG}\n`)]);
+  const move = [{ section: 'One', to: 'docs/one.md', stays: 'x' }];
+  const c = moveCase('mv-latin', null, move, {}, (root) => fs.writeFileSync(path.join(root, 'DESIGN.md'), raw));
+  assert.ok(fs.readFileSync(path.join(c.root, 'DESIGN.md')).equals(raw));
+  assert.match(c.moved[0].error, /not UTF-8/);
+  const pulled = moveCase('mv-pull', `## One\n${LONG}\n`, move, { session_id: undefined });
+  assert.equal(pulled.text('DESIGN.md'), `## One\n${LONG}\n`);
+  assert.equal(pulled.text('docs/one.md'), null);
+  assert.equal(pulled.moved, undefined);
+});
+
+test('where a section ends: not at what only looks like a heading, and at one with spaces before it', () => {
+  const part = `## One\n${LONG}\n\`\`\`npm test\`\`\`\n<!-- a\n## not here\n-->\nend`;
+  const c = moveCase('mv-ends', `${part}\n  ## Two\nstays\n`, [{ section: 'One', to: 'docs/a_b.md', stays: 'x' }]);
+  assert.equal(c.text('docs/a_b.md'), `${part}\n`);
+  assert.equal(c.text('DESIGN.md'), '## One\nx\n\n→ `docs/a_b.md`\n  ## Two\nstays\n');
+  assert.match(c.said, /to docs\/a_b\.md\./);
+});
+
+test('a page that is the document under another name does not take its text away', () => {
+  const design = `## One\n${LONG}\n`;
+  const inDocs = (root, link) => {
+    fs.mkdirSync(path.join(root, 'docs')); fs.writeFileSync(path.join(root, 'docs', 'DESIGN.md'), design);
+    const f = path.join(root, '.driftless', 'config.json');
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), docs: { design: 'docs/DESIGN.md' } }));
+    link?.();
+  };
+  const link = moveCase('mv-alias', null, [{ section: 'One', to: 'wiki/DESIGN.md', stays: 'x' }], {}, (root) =>
+    inDocs(root, () => fs.symlinkSync(path.join(root, 'docs'), path.join(root, 'wiki'), 'junction')));
+  assert.equal(link.text('docs/DESIGN.md'), design);
+  assert.match(link.moved[0].error, /a link/);
+  // The same file under a second name, with no link to see: a hard link here, a name in other letters on macOS.
+  const hard = moveCase('mv-hard', null, [{ section: 'One', to: 'docs/other.md', stays: 'x' }], {}, (root) =>
+    inDocs(root, () => fs.linkSync(path.join(root, 'docs', 'DESIGN.md'), path.join(root, 'docs', 'other.md'))));
+  assert.equal(hard.text('docs/DESIGN.md'), design);
+  assert.match(hard.moved[0].error, /the page must be/);
+});
+
+test('a section never goes, through a link that stays in the project, into the rules of the agent; nor comes out of them', () => {
+  const design = `## One\n${LONG}\n`;
+  const move = [{ section: 'One', to: 'docs/one.md', stays: 'x' }];
+  const c = moveCase('mv-rules', design, move, {}, (root) => {
+    fs.mkdirSync(path.join(root, '.claude', 'rules'), { recursive: true });
+    fs.symlinkSync(path.join(root, '.claude', 'rules'), path.join(root, 'docs'), 'junction');
+  });
+  assert.equal(c.text('DESIGN.md'), design);
+  assert.deepEqual(fs.readdirSync(path.join(c.root, '.claude', 'rules')), []);
+  const own = moveCase('mv-own', null, move, {}, (root) => {
+    fs.writeFileSync(path.join(root, 'CLAUDE.md'), design);
+    const f = path.join(root, '.driftless', 'config.json');
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), docs: { design: 'CLAUDE.md' } }));
+  });
+  assert.equal(own.text('CLAUDE.md'), design);
+  assert.equal(own.text('docs/one.md'), null);
+});
+
+test('a page made to be slow does not hold the hook, and what a folder brought is not repeated in the next request', () => {
+  const started = Date.now();
+  const c = moveCase('mv-slow', `## One\n${'x'.repeat(100_000)}\n`, [{ section: 'One', to: 'docs/one.md', stays: 'x' }], {}, (root) => {
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.writeFileSync(path.join(root, 'docs', 'one.md'), `${'## One\n'.repeat(70_000)}${'x'.repeat(400_000)}\n`);
+  });
+  assert.equal(c.moved[0].characters, 100_007);
+  assert.ok(Date.now() - started < 15_000, 'a hook has 30 seconds');
+  c.s.run(['session-start'], { cwd: c.root, session_id: 's2' });
+  fs.writeFileSync(path.join(c.root, '.driftless', 'handoff.json'), JSON.stringify({ session_id: 's0', done_at: 'x', moved: [{ section: 'a', error: 'run node setup first' }] }));
+  const reason = c.s.run(['stop'], { cwd: c.root, session_id: 's2', transcript_path: c.s.transcript('n', [30_000, 120_000]) }).json.reason;
+  assert.doesNotMatch(reason, /not moved|setup first/);
+});
+
+test('at most two sections move in a handoff; the others wait', () => {
+  const c = moveCase('mv-max', ['A', 'B', 'C'].map((x) => `## ${x}\n${LONG}\n`).join('\n'), ['A', 'B', 'C'].map((x) => ({ section: x, to: `docs/${x}.md`, stays: x })));
+  assert.deepEqual(c.moved.map((x) => !!x.error), [false, false, true]);
+  assert.ok(c.text('DESIGN.md').endsWith(`## C\n${LONG}\n`));
+  assert.equal(c.text('docs/C.md'), null);
+});
+
+test('a page that is a link, or behind a folder that is one, is never written', (t) => {
+  const design = `## One\n${LONG}\n`;
+  const move = [{ section: 'One', to: 'docs/sub/one.md', stays: 'x' }];
+  let outside;
+  const c = moveCase('mv-dir', design, move, {}, (root, s) => {
+    outside = path.join(s.home, 'outside'); fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(root, 'docs'), 'junction'); // no privilege needed on Windows
+  });
+  assert.equal(c.text('DESIGN.md'), design);
+  assert.match(c.moved[0].error, /a link/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  let file;
+  try {
+    const l = moveCase('mv-file', design, [{ ...move[0], to: 'docs/one.md' }], {}, (root, s) => {
+      file = path.join(s.home, 'theirs.md'); fs.writeFileSync(file, 'theirs\n');
+      fs.mkdirSync(path.join(root, 'docs')); fs.symlinkSync(file, path.join(root, 'docs', 'one.md'), 'file');
+    });
+    assert.match(l.moved[0].error, /a link/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'theirs\n');
+  } catch (e) { if (e.code !== 'EPERM') throw e; t.diagnostic('no file links on this machine'); }
 });
 
 test('off stops Driftless in a project (pending handoff dropped, baton freed); on brings it back', () => {

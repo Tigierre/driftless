@@ -13,7 +13,14 @@
 3. **Time to hand off.** Driftless keeps the account of what carrying the context has cost ([the rule](#when-it-hands-off)). When
    it pays to start fresh, or at a cap you set, the agent is asked to run the `handoff` subagent: durable
    decisions go to `DESIGN.md`, the logbook is compressed, the resume point is rewritten with a course check
-   against the North Star. In Claude Code this also happens in the middle of a long turn.
+   against the North Star. In Claude Code this also happens in the middle of a long turn. The documents are kept light,
+   because every fresh session pays for them: `DESIGN.md` holds decisions, constraints, bugs solved and mistakes not to
+   repeat, under 40,000 characters, and past that the detail moves, whole, to one page per topic in `docs/` (the agent names
+   the section and the lines that stay, Driftless moves the text itself, so not a character changes; links in it stay as
+   written); the resume
+   point stays under 3,000 characters and names the files the next step needs. A wiki or other knowledge the project
+   builds is never trimmed: it stays in its own files. Driftless measures the sizes and gives them to the agent; it does
+   not refuse a handoff that is over.
 4. **Fresh session.** Driftless opens a fresh session in the project, where you were working — a new tab of
    the Claude Code panel in the same VS Code window, the desktop app, a new terminal window if you work in a
    terminal, a new session in the same window in OpenCode and Kilo Code, a new thread in Amp — whose first prompt is "resume

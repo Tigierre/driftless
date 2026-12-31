@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULTS, priceFor, ratesAt, restartTokens, handoffPrice, orderQuantity, updateLedger, decide, tokensFromChars, subagentResetCost } from './economy.mjs';
-import { audit, newTally, addSession, savingsOf, subagentFiles } from './audit.mjs';
+import { audit, newTally, addSession, savingsOf, subagentFiles, eachLine } from './audit.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
 // ---------- adapters: one row per agent harness ----------
@@ -448,7 +448,7 @@ function keepOutOfGit(dir) {
   try { writeText(file, own ? OWN_IGNORE : `${text}${text.endsWith('\n') ? '' : '\n'}\n${OWN_IGNORE}`); } catch { /* a folder Driftless cannot write in: the work goes on */ }
 }
 // Words that came from a file anyone may have written, repeated by Driftless: letters, digits and plain punctuation, one line.
-const plainText = (v, max) => (typeof v === 'string' ? v.replace(/[^\p{L}\p{N} .,:()/+#-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const plainText = (v, max) => (typeof v === 'string' ? v.replace(/[^\p{L}\p{N} .,:()/+#§-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
 // A path inside a folder (the folder itself only when asked): compared as written, or after links with realpaths.
 const within = (dir, p, orSame = false) => {
   const rel = path.relative(dir, p);
@@ -996,8 +996,13 @@ function blindProbe(input) {
 }
 
 // ---------- docs ----------
-// What is cut says so: a resume point that ends mid-sentence reads like a whole one.
-const clip = (text, max, name) => (text.length <= max ? text : `${text.slice(0, max)}\n[... cut here: the rest is in ${name}]`);
+// What session start hands over of each document, and the weight past which the handoff moves detail out of the design
+// doc: 40,000 characters are about 20k tokens, what one read of a file returns.
+const DOC_LIMITS = { goal: 3000, resume: 3000, index: 1200, design: 40_000 };
+// What is cut says so: a resume point that ends mid-sentence reads like a whole one. It says from which line, too: without
+// it a fresh session reads the section again from the top. `first` is the line of the file the text starts at.
+const clip = (text, max, name, first = 1) => (text.length <= max ? text
+  : `${text.slice(0, max)}\n[... cut here: the rest is in ${name}, from line ${first + text.slice(0, max).split('\n').length - 1}]`);
 // A document that is a link to a file outside the project (a clone can bring one) is not read: it is not the project's.
 const readDoc = (root, name, max) => {
   const file = path.join(root, name);
@@ -1011,7 +1016,14 @@ function section(root, name, heading, max, missing) {
   const i = text.findIndex((l) => heading.test(l));
   if (i < 0) return missing;
   const j = text.findIndex((l, k) => k > i && /^##\s/.test(l));
-  return clip(text.slice(i, j < 0 ? undefined : j).join('\n'), max, name);
+  return clip(text.slice(i, j < 0 ? undefined : j).join('\n'), max, name, i + 1);
+}
+// The sizes the handoff keeps in check, measured here: an agent cannot count characters.
+function docWeights(root, c) {
+  const n = (text, max) => `${text.length.toLocaleString('en')} of ${max.toLocaleString('en')}${text.length > max ? ' (over)' : ''}`;
+  const { design, index, resume } = DOC_LIMITS;
+  return `${c.docs.design} ${n(readDoc(root, c.docs.design, Infinity), design)}, its Index ${n(section(root, c.docs.design, INDEX_HEADINGS, Infinity, ''), index)}, ` +
+    `the Resume point ${n(section(root, c.docs.log, RESUME_HEADINGS, Infinity, ''), resume)}`;
 }
 
 // ---------- opening a fresh session in a new window ----------
@@ -1303,7 +1315,7 @@ function sessionPermissionMode() {
   const file = findTranscript({ session_id: process.env.CLAUDE_CODE_SESSION_ID });
   if (!file) return null;
   try {
-    const modes = fs.readFileSync(file, 'utf8').slice(-TRANSCRIPT_TAIL_BYTES).match(/"permissionMode":"\w+"/g);
+    const modes = tail(file).text.match(/"permissionMode":"\w+"/g);
     return modes ? modes.at(-1).slice(18, -1) : null;
   } catch { return null; }
 }
@@ -1676,7 +1688,7 @@ function startText(root, sessionId, { lost = null, note = null, hand = null, sin
   return [
     `Driftless project "${c.name || path.basename(root)}" in ${root}.`,
     `- ${c.docs.goal}: the user's goal. Never edit it unless the user explicitly asks; flag any drift from it before acting.`,
-    `- ${c.docs.design}: durable source of truth, organized by topic and kept as-is (update paragraphs, don't append history).`,
+    `- ${c.docs.design}: durable source of truth, organized by topic and kept as-is (update paragraphs, don't append history). Only what the project needs; long detail goes to its own page.`,
     `- ${c.docs.log}: the logbook. Last 3 tasks in detail, older ones one line each with a pointer, and the Resume point. Update it while you work.`,
     single ? `This run takes one prompt and leaves, so Driftless asks for no handoff in it: "step" is not to be run here. ` +
       `If the user asks to stop Driftless: ${nodeCommand()} off (here) or off --global (everywhere); on undoes it.`
@@ -1696,10 +1708,10 @@ function startText(root, sessionId, { lost = null, note = null, hand = null, sin
       'a fresh session asks for permissions), and Driftless will not write to it until it is fixed.'] : []),
     ...(pend.length ? [pendingText(root, c, pend)] : []),
     ...(lost ? [lost] : []),
-    '', '--- GOAL ---', readDoc(root, c.docs.goal, 3000),
-    '', '--- RESUME POINT ---', section(root, c.docs.log, RESUME_HEADINGS, 3000, '(no resume point yet)'),
+    '', '--- GOAL ---', readDoc(root, c.docs.goal, DOC_LIMITS.goal),
+    '', '--- RESUME POINT ---', section(root, c.docs.log, RESUME_HEADINGS, DOC_LIMITS.resume, '(no resume point yet)'),
     '', `--- ${c.docs.design} INDEX (read only the sections you need, not the whole file) ---`,
-    section(root, c.docs.design, INDEX_HEADINGS, 1200, `(no index yet: skim the ## headings of ${c.docs.design})`),
+    section(root, c.docs.design, INDEX_HEADINGS, DOC_LIMITS.index, `(no index yet: skim the ## headings of ${c.docs.design})`),
     ...(note ? ['', note.model] : []),
     ...(hand ? ['', hand.model] : []),
     '', 'If the user asks to resume: in a few lines say where the project stands against the goal and what the next step is, then do it.',
@@ -1827,6 +1839,109 @@ function newOrResume(cwd, sid) {
   ].join('\n'));
 }
 
+// ---------- detail moved out of the design doc ----------
+// A design doc past its weight gives its heaviest sections a page of their own. Moved by the agent, the text would have to
+// be written again: output to pay for, and words that can change on the way. So the agent only names the section, the page
+// and the lines that stay ("move" in handoff.json), and the text is moved here, character for character. The page is
+// written first and read back: whatever goes wrong, the text is in the document, or in both, never in neither.
+const MOVES_MAX = 2; // sections a handoff
+// The headings of a Markdown text (the "#" ones) and where each starts. What looks like one inside a code block or a
+// comment is not; a block that never closes would make every later heading part of it, so then nothing is moved.
+function headingsOf(text) {
+  const found = [];
+  let at = 0, fence = null, comment = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    const mark = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (comment) comment = !line.includes('-->');
+    else if (fence) { if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null; }
+    else if (mark && (mark[1][0] === '~' || !mark[2].includes('`'))) fence = mark[1]; // ```code``` on one line opens nothing
+    else if (/^ {0,3}<!--/.test(line)) comment = !line.includes('-->');
+    else {
+      const h = line.match(/^ {0,3}(#{1,6})(?:[ \t](.*))?$/);
+      if (h) found.push({ at, level: h[1].length, title: (h[2] || '').trim(), line });
+    }
+    at += raw.length + 1;
+  }
+  if (fence || comment) throw new Error(`a ${fence ? 'code block' : 'comment'} never closes, so where a section ends is not known`);
+  return found;
+}
+// Both ends of a move are Markdown files of the project under names every system can handle, reached through no link (not
+// even one that stays inside: "docs" may lead to the agent's own rules), and never what agents take instructions from.
+const NOT_PAGES = /^(readme|claude|agents?|gemini|qwen|copilot|copilot-instructions|instructions|skill|rules)([ _.-]|$)/i;
+const NOT_PAGE_DIRS = /^(commands|agents|skills|rules|prompts|hooks|node_modules)$/i;
+const NO_NAME = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)|^[. ]|[. ]$/i; // reserved on Windows, hidden, or cut short there
+function markdownOf(root, name) {
+  const rel = docName(root, name) && relName(path.normalize(name));
+  const parts = rel ? rel.split('/') : [];
+  if (!rel || !/\.md$/i.test(rel) || parts.some((x) => NO_NAME.test(x)) || NOT_PAGES.test(parts.at(-1)) || parts.slice(0, -1).some((x) => NOT_PAGE_DIRS.test(x))) return null;
+  for (let i = 1, at = root; i <= parts.length; i++) {
+    at = path.join(at, parts[i - 1]);
+    let st; try { st = fs.lstatSync(at); } catch { break; } // not there yet, nor what follows
+    if (st.isSymbolicLink() || (i < parts.length ? !st.isDirectory() : !st.isFile())) throw new Error(`${rel} is not a plain file, or is reached through a link`);
+  }
+  return { rel, file: path.join(root, rel), folder: parts.length > 1 };
+}
+// The file itself, whatever it is called: two names can be one file where case does not count, or through a mount.
+const fileId = (file) => { try { const st = fs.statSync(file, { bigint: true }); return `${st.dev}:${st.ino}`; } catch { return null; } };
+// Read only if it reads whole: a text in another encoding would come back changed.
+function wholeText(file) {
+  const raw = fs.readFileSync(file);
+  const text = raw.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(raw)) throw new Error(`${path.basename(file)} is not UTF-8 text`);
+  return text;
+}
+function moveSection(root, c, m) {
+  const name = c.docs.design;
+  const doc = markdownOf(root, name);
+  if (!doc || !taken(doc.file)) throw new Error(`${name} is not a document sections are moved out of`);
+  const page = markdownOf(root, m.to);
+  const id = page && fileId(page.file);
+  if (!page?.folder || Object.values(c.docs).some((d) => same(path.join(root, d), page.file) || (id && id === fileId(path.join(root, d))))) {
+    throw new Error('the page must be a .md file of its own in a folder of the project, like docs/topic.md');
+  }
+  const text = wholeText(doc.file);
+  const heads = headingsOf(text);
+  const want = String(m.section ?? '').replace(/^\s*#+\s+/, '').trim();
+  const hits = heads.filter((h) => h.level > 1 && h.title === want);
+  if (hits.length !== 1) throw new Error(hits.length ? `${hits.length} sections have that title` : `no section of ${name} has that title`);
+  const [h] = hits;
+  if (INDEX_HEADINGS.test(h.line)) throw new Error('the Index stays where session start reads it');
+  const next = heads.find((x) => x.at > h.at && x.level <= h.level);
+  const block = text.slice(h.at, next?.at);
+  // All of it but the empty lines at its end. Not with a regex: one that looks for them is slow on a long run of them.
+  const cut = block.indexOf('\n', block.trimEnd().length);
+  const moved = cut < 0 ? block : block.slice(0, cut).replace(/\r$/, '');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const stays = typeof m.stays === 'string' ? m.stays.trim().replace(/\r?\n/g, eol) : '';
+  if (!stays) throw new Error('"stays", the conclusions left in the section, is empty');
+  if (headingsOf(stays).length) throw new Error('"stays" has a heading in it: it is a few plain lines');
+  const left = `${h.line}${eol}${stays}${eol}${eol}→ \`${page.rel}\``;
+  if (left.length >= moved.length) throw new Error('what would stay is as long as the section');
+  // Already at the end of the page: a move that was cut short after writing it. Only there: a search through the whole
+  // page can take longer than a hook has.
+  const had = id ? wholeText(page.file) : '';
+  const put = moved + eol;
+  if (had !== put && !had.endsWith(`\n${put}`)) {
+    const whole = `${had}${!had ? '' : had.endsWith('\n') ? eol : eol + eol}${put}`;
+    writeOwned(page.file, whole, root);
+    if (wholeText(page.file) !== whole) throw new Error(`${page.rel} does not hold the text after writing it`);
+  }
+  if (wholeText(doc.file) !== text) throw new Error(`${name} changed meanwhile`);
+  writeOwned(doc.file, text.slice(0, h.at) + left + block.slice(moved.length) + text.slice(h.at + block.length), root);
+  return { characters: moved.length, to: page.rel };
+}
+// What the handoff asked to move, each with how it went: one that cannot be moved stays where it is, and says why.
+function moveDetail(root, c, moves) {
+  return (Array.isArray(moves) ? moves : []).slice(0, 10).map((m, i) => {
+    const section = plainText(m?.section, 100).replace(/^#+ /, '');
+    if (i >= MOVES_MAX) return { section, error: `at most ${MOVES_MAX} sections a handoff: the next one takes it` };
+    try { return { section, ...moveSection(root, c, m || {}) }; } catch (e) { return { section, error: e.message }; }
+  });
+}
+const movesSaid = (moved, name) => moved.map((x) => (x.error ? ` Not moved out of ${name}: "${x.section}" (${x.error}); it is still there, whole.`
+  : ` Moved out of ${name} as it was: "${x.section}", ${x.characters.toLocaleString('en')} characters, to ${x.to}.`)).join('');
+
 // The handoff this session wrote and Driftless has not acted on yet. Run by hand it may not know the session id:
 // one written without it while this session drives is this one's.
 const writtenSince = (file, iso) => { try { return !!iso && fs.statSync(file).mtimeMs >= Date.parse(iso) - 1000; } catch { return false; } };
@@ -1895,6 +2010,16 @@ function stop(input) {
     if (lit) st = { ...st, left_running: lit.kept };
     const litNote = lit ? ` Still running in this session: ${lit.text}. They will wake this chat when they report or fire: stop them if they need not go on.` : '';
     writeJson(dl(root, 'handoff.json'), { ...done, done_at: now() });
+    // After the project is released and before a fresh session opens on it: a hook stopped halfway leaves nothing held.
+    // Only for a handoff that names this session: one that names none may have come with a pull, and does not get to touch
+    // the documents. How it went is kept under the seal: the next handoff request repeats it.
+    const doneNote = () => {
+      if (!done.session_id || !done.move) return litNote;
+      const { docs } = config(root);
+      const moved = moveDetail(root, { docs }, done.move);
+      try { writeJson(dl(root, 'handoff.json'), sealed({ ...done, moved, done_at: now() })); } catch { /* only the note is lost */ }
+      return movesSaid(moved, docs.design) + litNote;
+    };
     writeJson(batonFile, {
       ...(baton || {}), state: 'RELEASED', released_by: input.session_id, released_at: now(),
       history: [...(baton?.history || []).slice(-19), `${now()} released by ${input.session_id} after handoff${reopen ? '' : ', nothing reopened'}`],
@@ -1902,11 +2027,12 @@ function stop(input) {
     if (!reopen) {
       writeJson(stateFile, { ...st, phase: 'closed', closed_at: now() });
       return emit({ systemMessage: `Driftless: handoff done and the project released; nothing was reopened and Driftless stays on. ` +
-        `To resume, start a session in ${root}${can('openCommand') ? ', or tell the agent "open the project in a fresh window"' : ''}.${can('openCommand') ? ' /exit closes this window.' : ''}${unnamed}${litNote}` });
+        `To resume, start a session in ${root}${can('openCommand') ? ', or tell the agent "open the project in a fresh window"' : ''}.${can('openCommand') ? ' /exit closes this window.' : ''}${unnamed}${doneNote()}` });
     }
     // OpenCode opens the fresh session itself, in the same window; the others get a new window.
     // Written before the window is asked for: a stop cut short while opening it must not open a second one next time.
     writeJson(stateFile, { ...st, phase: 'relaunching', relaunching_at: now() });
+    const note = doneNote();
     const same = !!adapter().sameWindow;
     const opened = same ? { ok: true, how: `a new ${adapter().label} session` } : openWindow(root, RESUME_PROMPT, { ...input, model: m?.model || st.model, title: done.title });
     writeJson(stateFile, { ...st, phase: 'relaunched', relaunched_at: now(), opened });
@@ -1916,7 +2042,7 @@ function stop(input) {
       stopReason: (same ? 'Driftless: handoff done. The project continues in a fresh session.'
         : opened.ok ? `Driftless: handoff done. The project continues in ${opened.how}; you can close this one.`
         : opened.manual ? `Driftless: handoff done and the project released. To go on, ${manualResume(opened.surface)} (${root}).`
-        : `Driftless: handoff done, but no new window could be opened (${opened.error}). Start a new session in ${root} and say "resume".`) + litNote,
+        : `Driftless: handoff done, but no new window could be opened (${opened.error}). Start a new session in ${root} and say "resume".`) + note,
     });
   }
   // The handoff agent is at work, maybe in the background, and the turn ended while it runs: asking now would start a
@@ -2400,6 +2526,9 @@ function preCompact(input) {
 
 function handoffRequest(root, m, why, input) {
   const c = config(root);
+  // Only as Driftless wrote it here: a handoff.json that came with the folder does not get to speak in its voice.
+  const last = readJson(dl(root, 'handoff.json'), null);
+  const notMoved = sealedBy(last) && Array.isArray(last.moved) ? last.moved.slice(0, 10).filter((x) => x?.error) : [];
   return [
     m ? `Driftless: the context is at ${m.last.toLocaleString('en')} tokens (${why || 'cap reached'}). Stop at a safe point and run the handoff now.`
       : `Driftless: ${why || 'the context cannot be measured here and a handoff is due'}. Stop at a safe point and run the handoff now.`,
@@ -2408,7 +2537,9 @@ function handoffRequest(root, m, why, input) {
     `- the project folder: ${root}`,
     `- this session's transcript: ${m?.file || input.transcript_path || 'n/a'}`,
     `- this session id: ${input.session_id}`,
-    '- your own summary: what was done, what was decided, what is in progress, the exact next step, and anything still running (process, PID, since when).',
+    `- the size of the documents now, in characters: ${docWeights(root, c)}`,
+    ...(notMoved.length ? [`- not moved at the last handoff: ${notMoved.map((x) => `"${plainText(x.section, 100)}" (${plainText(x.error, 160)})`).join(', ')}`] : []),
+    '- your own summary: what was done, what was decided, bugs solved and mistakes not to repeat, what is in progress, the exact next step with the files it needs, and anything still running (process, PID, since when).',
     ...(stillLit(input) ? [`Claude Code says this session still has ${stillLit(input).text}: stop what need not go on and name the rest in your summary, because each will wake this session after the handoff.`] : []),
     `The handoff updates ${c.docs.design} and ${c.docs.log} (never ${c.docs.goal}) and ends by writing ${dl(root, 'handoff.json')} ` +
       `with {"session_id": "${input.session_id}", "title": "<the next step in 2-5 words>"}, plus "reopen": false if the user has said they are stopping for now.`,
@@ -3333,17 +3464,19 @@ const projectTranscriptsDir = (root) => {
   return (listDir(path.join(CLAUDE_DIR(), 'projects')).find((e) => e.isDirectory() && e.name.toLowerCase() === key) || { name: key }).name;
 };
 
-// What one transcript used. Cached by size and date: the whole machine's history can be large.
-function scanTranscript(f, cache) {
+// What one transcript used. Cached by size and date: the whole machine's history can be large. A transcript only grows,
+// so a longer one is read from where the last scan stopped; a scan cut short by the deadline keeps its place too.
+function scanTranscript(f, cache, deadline = Infinity) {
   const st = fs.statSync(f);
   const hit = cache[f];
   if (hit && hit.size === st.size && hit.mtime === st.mtimeMs) return hit;
-  const used = { tools: new Set(), skills: new Set(), agents: new Set(), mcp: new Set() };
-  let first = null;
-  for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
-    if (!line.includes('"assistant"')) continue;
-    let d; try { d = JSON.parse(line); } catch { continue; }
-    if (d.type !== 'assistant') continue;
+  const from = hit?.at > 0 && hit.at <= st.size ? hit : null;
+  const used = { tools: new Set(from?.tools), skills: new Set(from?.skills), agents: new Set(from?.agents), mcp: new Set(from?.mcp) };
+  let first = from?.first ?? null;
+  const { at, done } = eachLine(f, (text) => {
+    if (!text.includes('"assistant"')) return;
+    let d; try { d = JSON.parse(text); } catch { return; }
+    if (d.type !== 'assistant') return;
     const u = d.message?.usage;
     if (first === null && u && !d.isSidechain) first = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) || null;
     for (const b of d.message?.content || []) {
@@ -3353,8 +3486,8 @@ function scanTranscript(f, cache) {
       if ((b.name === 'Agent' || b.name === 'Task') && b.input?.subagent_type) used.agents.add(b.input.subagent_type);
       if (b.name.startsWith('mcp__')) used.mcp.add(b.name.split('__')[1]);
     }
-  }
-  return (cache[f] = { size: st.size, mtime: st.mtimeMs, first, tools: [...used.tools], skills: [...used.skills], agents: [...used.agents], mcp: [...used.mcp] });
+  }, { from: from?.at || 0, size: st.size, deadline });
+  return (cache[f] = { size: done ? st.size : -1, mtime: st.mtimeMs, at, first, tools: [...used.tools], skills: [...used.skills], agents: [...used.agents], mcp: [...used.mcp] });
 }
 
 // Every session on this machine, by project, so a rarely used item can be told from a never used one. A scan cut
@@ -3370,7 +3503,10 @@ function machineUsage(budgetMs = Infinity) {
     const scans = [];
     for (const x of listDir(path.join(base, e.name)).filter((f) => f.name.endsWith('.jsonl'))) {
       if (Date.now() > deadline) { complete = false; break; }
-      scans.push(scanTranscript(path.join(base, e.name, x.name), cache));
+      const f = path.join(base, e.name, x.name);
+      let scan; try { scan = scanTranscript(f, cache, deadline); } catch { complete = false; continue; } // one unreadable file judges nothing, and stops nothing
+      if (scan.size < 0) { complete = false; break; }
+      scans.push(scan);
     }
     if (scans.length) projects.set(e.name.toLowerCase(), scans);
     if (!complete) break;

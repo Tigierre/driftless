@@ -72,6 +72,15 @@ belongs to you and it is not the root of the disk. Windows does not tell Node wh
 rule holds, and it has a price: a repository you clone and open for the first time in a subfolder is not taken for a
 project until you start one session at its root, or run `open` or `attach` there.
 
+**A section that moves to its own page is never lost on the way.** When `DESIGN.md` is over its weight, the handoff can ask
+for a section to be moved. Driftless writes the page first, reads it back, and only then shortens the section: stopped
+halfway, the text is in both places. The page is a `.md` file in a folder of the project, never one of the three documents
+(under another name either), a hidden folder, a file or folder agents take instructions from (`CLAUDE.md`, `AGENTS.md`,
+`rules/`, `skills/`...), or anything reached through a link, even one that stays in the project; a page that exists is added
+to, not written over. A document that changed meanwhile is left as it is. Only a handoff that names the session that drives
+can ask, and what could not be moved is repeated in the next request only from a file with this machine's seal. One limit:
+sections are told apart by their `#` headings; one underlined with `---` goes along with the section before it.
+
 **A file of yours stays as you made it.** Driftless never writes over a file of yours it cannot read whole: a settings
 or hooks file that is not valid JSON is left as it is, and the command says so. The project's own `config.json` is one
 of them: with a comma too many, none of its settings apply, and nothing writes over it, or a stricter permission mode

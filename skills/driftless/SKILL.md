@@ -9,8 +9,11 @@ Driftless keeps every project in three documents and hands off before the contex
 - **NORTHSTAR.md** — the user's goal in their words. Written with the user, confirmed by the user,
   changed only when the user explicitly asks.
 - **DESIGN.md** — durable source of truth by topic, kept as-is. Its `## Index` arrives at session
-  start: read only the sections the task needs, never the whole file by reflex.
-- **LOGBOOK.md** — last 3 tasks in detail, older ones one line each, and the Resume point.
+  start: read only the sections the task needs, never the whole file by reflex. It holds what the project needs
+  (decisions, constraints, bugs solved, mistakes not to repeat), under 40,000 characters: longer detail goes to one page
+  per topic in `docs/`. A wiki or other knowledge the project builds stays whole in its own files, with a line that says where.
+- **LOGBOOK.md** — last 3 tasks in detail, older ones one line each, and the Resume point (under 3,000 characters: what
+  session start hands over).
 
 Commands: `<script>` is `${CLAUDE_PLUGIN_ROOT}/scripts/driftless.mjs`. Run each exactly as shown, `node "<script>" <command>`
 with the path in double quotes: that form, and only that one, runs without a permission prompt.

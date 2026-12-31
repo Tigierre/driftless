@@ -9,6 +9,20 @@
 - **Agents launched by a workflow are counted.** Claude Code keeps their transcripts one folder deeper, and `audit` and the
   running count did not look there: a history with workflows showed a larger saving than the real one. The budget inside
   subagents still leaves them alone, now on purpose: a workflow's script takes an agent's reply as finished work.
+- **The diet and `audit` work again on a machine with a very long chat.** A transcript past 512 MB could not be read in one
+  piece: that error stopped `audit`, and silently left every project without a new diet. Transcripts are now read in
+  pieces, and the diet's scan reads one that grew from where it had stopped. A fresh session opened from such a chat keeps
+  its permission mode too.
+- **Lighter documents to resume from.** The handoff now says what belongs in `DESIGN.md` (decisions in force, constraints,
+  bugs solved, mistakes not to repeat) and what does not, and keeps it under 40,000 characters: past that, the detail moves
+  whole to one page per topic in `docs/`, at most two sections a handoff, nothing deleted. A wiki or other knowledge the
+  project builds stays whole in its own files. The Resume point names the files the next step needs and stays under 3,000
+  characters, what session start hands over; Driftless measures the sizes and gives them to the agent. A document that is
+  cut at session start says from which line to go on, so a fresh session does not read it again from the top.
+- **A section moved to its page is moved, not rewritten.** The handoff agent only names the section, the page and the
+  conclusions that stay; when the handoff ends Driftless moves the text, character for character, checks that the page holds
+  it, and says what it moved. A section it cannot move (no such title, two with the same one, a page behind a link, one
+  of the three documents or a `CLAUDE.md`) stays where it is, and the next handoff is told why.
 
 ## 0.2.0 — 2026-11-22
 

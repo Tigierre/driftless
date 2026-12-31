@@ -75,7 +75,7 @@ What gets written down lives in three documents you can read, fix and commit:
 | Document | What it holds | Who changes it |
 |---|---|---|
 | `NORTHSTAR.md` | The goal, in your words: why, how you'll know, what you don't want | Only you |
-| `DESIGN.md` | How the project is made and what was decided, by topic | The agent, at every handoff |
+| `DESIGN.md` | How the project is made, what was decided, bugs solved and mistakes not to repeat, by topic | The agent, at every handoff |
 | `LOGBOOK.md` | The last three tasks, the older ones in a line each, and where to resume | The agent, while working |
 
 Every new chat starts from your goal in your own words, not from a summary of a summary. That is where the name comes from.
