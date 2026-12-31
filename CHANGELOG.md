@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-31
 
 - **README rewritten**, a third of the length: what you get first, then `audit` on your own history, then the install. The
   details moved, none dropped: the cycle step by step and how to stop Driftless in `docs/how-it-works.md`, trust,
